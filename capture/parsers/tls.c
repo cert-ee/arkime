@@ -20,6 +20,10 @@ LOCAL  int                   ja3StrField;
 LOCAL  int                   ja3sStrField;
 LOCAL  int                   ja4Field;
 LOCAL  int                   ja4RawField;
+LOCAL  int                   srcKeyShareField;
+LOCAL  int                   dstKeyShareField;
+LOCAL  int                   srcKeyShareLenField;
+LOCAL  int                   dstKeyShareLenField;
 
 LOCAL  gboolean              ja4Raw;
 
@@ -86,6 +90,51 @@ LOCAL void tls_session_version(ArkimeSession_t *session, uint16_t ver)
     }
 }
 /******************************************************************************/
+// https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8
+LOCAL void tls_keyshare_group_add(ArkimeSession_t *session, int field, uint16_t group)
+{
+    const char *name = NULL;
+    switch (group) {
+    case 0x0017: name = "secp256r1"; break;
+    case 0x0018: name = "secp384r1"; break;
+    case 0x0019: name = "secp521r1"; break;
+    case 0x001d: name = "x25519"; break;
+    case 0x001e: name = "x448"; break;
+    case 0x001f: name = "brainpoolP256r1tls13"; break;
+    case 0x0020: name = "brainpoolP384r1tls13"; break;
+    case 0x0021: name = "brainpoolP512r1tls13"; break;
+    case 0x0022: name = "GC256A"; break;
+    case 0x0023: name = "GC256B"; break;
+    case 0x0024: name = "GC256C"; break;
+    case 0x0025: name = "GC256D"; break;
+    case 0x0026: name = "GC512A"; break;
+    case 0x0027: name = "GC512B"; break;
+    case 0x0028: name = "GC512C"; break;
+    case 0x0029: name = "curveSM2"; break;
+    case 0x0100: name = "ffdhe2048"; break;
+    case 0x0101: name = "ffdhe3072"; break;
+    case 0x0102: name = "ffdhe4096"; break;
+    case 0x0103: name = "ffdhe6144"; break;
+    case 0x0104: name = "ffdhe8192"; break;
+    case 0x0200: name = "MLKEM512"; break;
+    case 0x0201: name = "MLKEM768"; break;
+    case 0x0202: name = "MLKEM1024"; break;
+    case 0x11eb: name = "SecP256r1MLKEM768"; break;
+    case 0x11ec: name = "X25519MLKEM768"; break;
+    case 0x11ed: name = "SecP384r1MLKEM1024"; break;
+    case 0x6399: name = "X25519Kyber768Draft00"; break;
+    case 0x639a: name = "SecP256r1Kyber768Draft00"; break;
+    }
+
+    if (name) {
+        arkime_field_string_add(field, session, name, -1, TRUE);
+    } else {
+        char str[7];
+        snprintf(str, sizeof(str), "0x%04x", group);
+        arkime_field_string_add(field, session, str, 6, TRUE);
+    }
+}
+/******************************************************************************/
 LOCAL void tls_ja4_version(uint16_t ver, char vstr[3])
 {
     switch (ver) {
@@ -123,10 +172,13 @@ LOCAL uint32_t tls_process_server_hello(ArkimeSession_t *session, const uint8_t 
 
     uint16_t ver = 0;
     BSB_IMPORT_u16(bsb, ver);
-    BSB_IMPORT_skip(bsb, 32);     // Random
+    const uint8_t *random = NULL;
+    BSB_IMPORT_ptr(bsb, random, 32);
 
     if (BSB_IS_ERROR(bsb))
         return -1;
+
+    const int isHrr = memcmp(random, tls_hrr_random, 32) == 0;
 
     int  add12Later = FALSE;
 
@@ -207,6 +259,25 @@ LOCAL uint32_t tls_process_server_hello(ArkimeSession_t *session, const uint8_t 
                 if (supported_version == 0x0304) {
                     tls_session_version(session, supported_version);
                     add12Later = FALSE;
+                }
+                continue; // Already processed ebsb above
+            }
+
+            if (etype == 0x33) { // key_share
+                BSB kbsb;
+                BSB_IMPORT_bsb(ebsb, kbsb, elen);
+
+                uint16_t group = 0;
+                BSB_IMPORT_u16(kbsb, group);
+                if (BSB_IS_ERROR(kbsb))
+                    continue;
+
+                tls_keyshare_group_add(session, dstKeyShareField, group);
+                if (!isHrr) {
+                    uint16_t klen = 0;
+                    BSB_IMPORT_u16(kbsb, klen);
+                    if (BSB_NOT_ERROR(kbsb))
+                        arkime_field_int_add(dstKeyShareLenField, session, klen);
                 }
                 continue; // Already processed ebsb above
             }
@@ -519,6 +590,25 @@ LOCAL uint32_t tls_process_client_hello_data(ArkimeSession_t *session, const uin
                         if (!tls_is_grease_value(supported_version)) {
                             ver = MAX(supported_version, ver);
                         }
+                    }
+                } else if (etype == 0x33) { // key_share
+                    BSB bsb;
+                    BSB_IMPORT_bsb(ebsb, bsb, elen);
+
+                    uint16_t llen = 0;
+                    BSB_IMPORT_u16(bsb, llen); // client_shares len
+                    BSB_SHRINK_REMAINING(bsb, llen);
+                    while (BSB_REMAINING(bsb) >= 4) {
+                        uint16_t group = 0, klen = 0;
+                        BSB_IMPORT_u16(bsb, group);
+                        BSB_IMPORT_u16(bsb, klen);
+                        BSB_IMPORT_skip(bsb, klen);
+                        if (BSB_IS_ERROR(bsb))
+                            break;
+                        if (tls_is_grease_value(group))
+                            continue;
+                        tls_keyshare_group_add(session, srcKeyShareField, group);
+                        arkime_field_int_add(srcKeyShareLenField, session, klen);
                     }
                 } else if (etype == 0xffce) { // esni
                     arkime_session_add_tag(session, "tls:has_esni");
@@ -924,6 +1014,37 @@ void arkime_parser_init()
                         0,  ARKIME_FIELD_FLAG_FAKE,
                         "regex", "^tls\\\\.sessionid\\\\.(?:(?!\\\\.cnt$).)*$",
                         (char *)NULL);
+
+    srcKeyShareField = arkime_field_define("tls", "termfield",
+                                           "tls.keyshare.src", "Src Key Share Groups", "tls.srcKeyShare",
+                                           "SSL/TLS key_share groups offered by the client",
+                                           ARKIME_FIELD_TYPE_STR_GHASH,  ARKIME_FIELD_FLAG_CNT,
+                                           (char *)NULL);
+
+    dstKeyShareField = arkime_field_define("tls", "termfield",
+                                           "tls.keyshare.dst", "Dst Key Share Group", "tls.dstKeyShare",
+                                           "SSL/TLS key_share group selected by the server",
+                                           ARKIME_FIELD_TYPE_STR_GHASH,  ARKIME_FIELD_FLAG_CNT,
+                                           (char *)NULL);
+
+    arkime_field_define("general", "termfield",
+                        "tls.keyshare", "Src or Dst Key Share Group", "tlskeyshareall",
+                        "Shorthand for tls.keyshare.src or tls.keyshare.dst",
+                        0,  ARKIME_FIELD_FLAG_FAKE,
+                        "regex", "^tls\\\\.keyshare\\\\.(?:src|dst)$",
+                        (char *)NULL);
+
+    srcKeyShareLenField = arkime_field_define("tls", "integer",
+                                              "tls.keyshare.len.src", "Src Key Share Length", "tls.srcKeyShareLen",
+                                              "SSL/TLS key_share key_exchange lengths sent by the client",
+                                              ARKIME_FIELD_TYPE_INT_GHASH,  0,
+                                              (char *)NULL);
+
+    dstKeyShareLenField = arkime_field_define("tls", "integer",
+                                              "tls.keyshare.len.dst", "Dst Key Share Length", "tls.dstKeyShareLen",
+                                              "SSL/TLS key_share key_exchange length sent by the server",
+                                              ARKIME_FIELD_TYPE_INT_GHASH,  0,
+                                              (char *)NULL);
 
     if (config.ja3Strings) {
         ja3sStrField = arkime_field_define("tls", "lotermfield",

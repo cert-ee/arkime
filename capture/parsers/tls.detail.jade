@@ -12,6 +12,10 @@ if (session.tls || session.cert)
     +arrayList(session.tls, "ja4_r", "JA4_r", "tls.ja4_r")
     +arrayList(session.tls, "ja4s", "JA4s", "tls.ja4s")
     +arrayList(session.tls, "ja4s_r", "JA4s_r", "tls.ja4s_r")
+    +arrayList(session.tls, "srcKeyShare", "Src Key Share Groups", "tls.keyshare.src")
+    +arrayList(session.tls, "srcKeyShareLen", "Src Key Share Length", "tls.keyshare.len.src")
+    +arrayList(session.tls, "dstKeyShare", "Dst Key Share Group", "tls.keyshare.dst")
+    +arrayList(session.tls, "dstKeyShareLen", "Dst Key Share Length", "tls.keyshare.len.dst")
 
     if (session.cert)
       each cert in session.cert
